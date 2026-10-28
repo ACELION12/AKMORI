@@ -38,14 +38,31 @@ if not all(
         "Database settings are missing. Check the AKMORI .env file."
     )
 
-config.set_main_option("sqlalchemy.url", database_url)
+extra_args = context.get_x_argument(as_dictionary=True)
+override_url = extra_args.get("database_url")
+
+if override_url:
+    from sqlalchemy.engine import make_url
+
+    url = make_url(override_url)
+
+    if url.password is None:
+        url = url.set(password=os.getenv("DB_PASSWORD"))
+
+    url_string = url.render_as_string(hide_password=False)
+    config.set_main_option(
+        "sqlalchemy.url",
+        url_string.replace("%", "%%"),
+    )
+else:
+    config.set_main_option("sqlalchemy.url", database_url)
+
 
 # Configure logging.
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# SQLAlchemy model metadata will be connected here later.
-
+# SQLAlchemy model metadata.
 target_metadata = Base.metadata
 
 

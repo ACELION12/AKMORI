@@ -12,6 +12,11 @@ from app.services.organization_service import (
     create_organization,
     list_organizations,
 )
+from app.services.organization_membership_service import (
+    get_organization_membership,
+    require_organization_membership,
+    require_organization_roles,
+)
 
 
 def test_list_organizations_filters_by_user_membership():
