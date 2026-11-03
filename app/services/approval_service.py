@@ -250,11 +250,13 @@ def update_approval_workflow(
     return workflow
 
 
+
 def create_approval_request(
     db: Session,
     organization_id: int,
     actor_user_id: int,
     request_data: ApprovalRequestCreate,
+    commit: bool = True,
 ) -> ApprovalRequest:
     """Submit a request using the workflow's current version."""
 
@@ -265,8 +267,6 @@ def create_approval_request(
     )
 
     try:
-        # Lock the workflow so its version cannot change
-        # while this request is being submitted.
         workflow = db.scalar(
             select(ApprovalWorkflow)
             .where(
@@ -284,7 +284,6 @@ def create_approval_request(
         if not workflow.is_active:
             raise ValueError("This approval workflow is inactive.")
 
-        # Verify that the current workflow version has a first step.
         first_step = db.scalar(
             select(ApprovalWorkflowStep).where(
                 ApprovalWorkflowStep.workflow_id == workflow.id,
@@ -310,8 +309,12 @@ def create_approval_request(
         )
 
         db.add(approval_request)
-        db.commit()
-        db.refresh(approval_request)
+
+        if commit:
+            db.commit()
+            db.refresh(approval_request)
+        else:
+            db.flush()
 
     except SQLAlchemyError:
         db.rollback()
