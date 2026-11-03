@@ -7,7 +7,9 @@ from app.api.users import router as users_router
 from app.api.projects import router as projects_router
 from app.db.dependencies import get_db
 from app.api.tasks import router as tasks_router
+from app.api.approval_requests import router as approval_requests_router
 from app.api.organizations import router as organizations_router
+from app.api.approval_workflows import router as approval_workflows_router
 app = FastAPI(
     title="AKMORI",
     description="Intelligent Work & Approval Management System",
@@ -16,9 +18,10 @@ app = FastAPI(
 app.include_router(users_router)
 app.include_router(projects_router)
 app.include_router(auth_router)
+app.include_router(approval_requests_router)
 app.include_router(tasks_router)
 app.include_router(organizations_router)
-
+app.include_router(approval_workflows_router)
 @app.get("/")
 def home():
     return {

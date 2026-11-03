@@ -12,6 +12,8 @@ from app.models import organization
 from app.models import organization_membership
 from app.models import project
 from app.models.task import Task
+from app.models import approval_workflow
+from app.models import approval_request
 # Load the .env file from the AKMORI project root.
 env_path = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(env_path)
