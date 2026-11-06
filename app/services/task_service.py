@@ -87,6 +87,7 @@ def create_task(
     project_id: int,
     actor_user_id: int,
     task_data: TaskCreate,
+    commit: bool = True,
 ) -> Task:
     require_organization_membership(
         db=db,
@@ -115,10 +116,16 @@ def create_task(
 
     try:
         db.add(task)
-        db.commit()
-        db.refresh(task)
+
+        if commit:
+            db.commit()
+            db.refresh(task)
+        else:
+            db.flush()
+
     except SQLAlchemyError:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
 
     return task

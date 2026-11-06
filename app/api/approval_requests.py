@@ -15,10 +15,12 @@ from app.schemas.approval import (
     ApprovalDecisionCreate,
     ApprovalRequestCreate,
     ApprovalRequestResponse,
+    DecisionPassportResponse,
 )
 from app.services.approval_service import (
     create_approval_request,
     decide_approval_request,
+    get_decision_passport,
     list_approval_requests,
 )
 
@@ -56,6 +58,7 @@ def _build_request_response(
         "current_step": approval_request.current_step,
         "submitted_at": approval_request.submitted_at,
         "completed_at": approval_request.completed_at,
+        "resulting_task_id": approval_request.resulting_task_id,
         "actions": actions,
     }
 
@@ -188,4 +191,41 @@ def decide_approval_request_endpoint(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to process approval decision.",
+        ) from exc
+
+
+@router.get(
+    "/{request_id}/decision-passport",
+    response_model=DecisionPassportResponse,
+)
+def get_decision_passport_endpoint(
+    organization_id: int,
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        return get_decision_passport(
+            db=db,
+            organization_id=organization_id,
+            request_id=request_id,
+            actor_user_id=current_user.id,
+        )
+
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve decision passport.",
         ) from exc

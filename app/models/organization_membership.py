@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     DateTime,
     ForeignKey,
+    Index,
+    text,
     String,
     UniqueConstraint,
 )
@@ -16,12 +18,18 @@ class OrganizationMembership(Base):
     __tablename__ = "organization_memberships"
 
     __table_args__ = (
-        UniqueConstraint(
-            "organization_id",
-            "user_id",
-            name="uq_organization_membership",
-        ),
-    )
+    UniqueConstraint(
+        "organization_id",
+        "user_id",
+        name="uq_organization_membership",
+    ),
+    Index(
+        "uq_organization_single_owner",
+        "organization_id",
+        unique=True,
+        postgresql_where=text("role = 'owner'"),
+    ),
+)
 
     id: Mapped[int] = mapped_column(
         primary_key=True,

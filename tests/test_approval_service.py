@@ -6,6 +6,9 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.approval_workflow import ApprovalWorkflow
+from app.models.approval_workflow_version_config import (
+    ApprovalWorkflowVersionConfig,
+)
 from app.schemas.approval import (
     ApprovalWorkflowCreate,
     ApprovalWorkflowUpdate,
@@ -66,7 +69,21 @@ def test_create_workflow_success():
     )
 
     mock_validation.assert_called_once()
-    db.add.assert_called_once_with(workflow)
+
+    added_objects = [
+        call.args[0] for call in db.add.call_args_list
+    ]
+
+    assert len(added_objects) == 2
+    assert added_objects[0] is workflow
+    assert isinstance(
+        added_objects[1],
+        ApprovalWorkflowVersionConfig,
+    )
+    assert added_objects[1].workflow_id == workflow.id
+    assert added_objects[1].version == 1
+    assert added_objects[1].auto_create_task is False
+
     db.flush.assert_called_once()
     mock_steps.assert_called_once()
     db.commit.assert_called_once()
@@ -208,7 +225,8 @@ def test_update_workflow_metadata_without_new_version():
         description="Old description",
         current_version=1,
     )
-    db.scalar.return_value = workflow
+
+    db.scalar.side_effect = [workflow, None]
 
     with patch(
         "app.services.approval_service.require_organization_roles"
@@ -238,7 +256,8 @@ def test_update_workflow_steps_creates_new_version():
         description="Purchase workflow",
         current_version=1,
     )
-    db.scalar.return_value = workflow
+
+    db.scalar.side_effect = [workflow, None]
 
     new_steps = [
         {"approver_user_id": 13, "name": "Department Approval"},
@@ -310,7 +329,8 @@ def test_update_workflow_rolls_back_on_database_error():
         description="Purchase workflow",
         current_version=1,
     )
-    db.scalar.return_value = workflow
+
+    db.scalar.side_effect = [workflow, None]
 
     with patch(
         "app.services.approval_service.require_organization_roles"

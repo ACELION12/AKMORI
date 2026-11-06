@@ -1,6 +1,7 @@
 
 from datetime import datetime
 from typing import Literal
+
 from pydantic import (
     BaseModel,
     Field,
@@ -26,10 +27,46 @@ class ApprovalWorkflowStepCreate(BaseModel):
         return value
 
 
+class ApprovalTaskConfig(BaseModel):
+    auto_create_task: bool = False
+    project_id: int | None = Field(default=None, gt=0)
+    assigned_to: int | None = Field(default=None, gt=0)
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
+    due_days: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_task_config(self):
+        if self.auto_create_task:
+            if self.project_id is None:
+                raise ValueError(
+                    "A project is required when automatic task creation is enabled."
+                )
+
+            if self.assigned_to is None:
+                raise ValueError(
+                    "A task assignee is required when automatic task creation is enabled."
+                )
+
+        elif (
+            self.project_id is not None
+            or self.assigned_to is not None
+            or self.due_days is not None
+        ):
+            raise ValueError(
+                "Task settings cannot be provided when automatic task creation is disabled."
+            )
+
+        return self
+
+
 class ApprovalWorkflowCreate(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     description: str | None = None
     steps: list[ApprovalWorkflowStepCreate] = Field(min_length=1)
+
+    task_config: ApprovalTaskConfig = Field(
+        default_factory=ApprovalTaskConfig
+    )
 
     @field_validator("name")
     @classmethod
@@ -47,10 +84,13 @@ class ApprovalWorkflowCreate(BaseModel):
 class ApprovalWorkflowUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=150)
     description: str | None = None
+
     steps: list[ApprovalWorkflowStepCreate] | None = Field(
         default=None,
         min_length=1,
     )
+
+    task_config: ApprovalTaskConfig | None = None
 
     @field_validator("name")
     @classmethod
@@ -99,9 +139,17 @@ class ApprovalWorkflowResponse(BaseModel):
     created_by: int
     created_at: datetime
     updated_at: datetime
-    steps: list[ApprovalWorkflowStepResponse] = []
+
+    steps: list[ApprovalWorkflowStepResponse] = Field(
+        default_factory=list
+    )
+
+    task_config: ApprovalTaskConfig = Field(
+        default_factory=ApprovalTaskConfig
+    )
 
     model_config = {"from_attributes": True}
+
 
 class ApprovalRequestCreate(BaseModel):
     workflow_id: int = Field(gt=0)
@@ -128,6 +176,7 @@ class ApprovalDecisionCreate(BaseModel):
     # Explicit confirmation by the authenticated approver.
     signature_attestation: Literal[True]
 
+
 class ApprovalActionResponse(BaseModel):
     id: int
     request_id: int
@@ -153,6 +202,75 @@ class ApprovalRequestResponse(BaseModel):
     current_step: int
     submitted_at: datetime
     completed_at: datetime | None
-    actions: list[ApprovalActionResponse] = []
+
+    resulting_task_id: int | None = None
+
+    actions: list[ApprovalActionResponse] = Field(
+        default_factory=list
+    )
 
     model_config = {"from_attributes": True}
+
+class DecisionPassportPersonResponse(BaseModel):
+    id: int
+    full_name: str
+    email: str
+
+
+class DecisionPassportStepResponse(BaseModel):
+    step_order: int
+    name: str
+    approver_user_id: int
+    approver_name: str
+
+
+class DecisionPassportDecisionResponse(BaseModel):
+    id: int
+    step_order: int
+    approver_user_id: int
+    approver_name: str
+    decision: str
+    comments: str | None
+    signature_attestation: bool
+    decided_at: datetime
+
+
+class DecisionPassportTaskResponse(BaseModel):
+    id: int
+    project_id: int
+    project_name: str
+    title: str
+    description: str | None
+    assigned_to: int | None
+    assignee_name: str | None
+    created_by: int
+    status: str
+    priority: str
+    due_at: datetime | None
+    created_at: datetime
+
+
+class DecisionPassportResponse(BaseModel):
+    request_id: int
+    organization_id: int
+
+    title: str
+    description: str | None
+    status: str
+    current_step: int
+
+    submitted_at: datetime
+    completed_at: datetime | None
+
+    requester: DecisionPassportPersonResponse
+
+    workflow_id: int
+    workflow_name: str
+    workflow_version: int
+
+    workflow_steps: list[DecisionPassportStepResponse]
+    decisions: list[DecisionPassportDecisionResponse]
+
+    task_config: ApprovalTaskConfig
+
+    resulting_task: DecisionPassportTaskResponse | None

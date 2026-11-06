@@ -74,6 +74,11 @@ class ApprovalRequest(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    resulting_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
 
 
 class ApprovalAction(Base):

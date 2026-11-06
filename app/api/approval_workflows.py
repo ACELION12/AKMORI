@@ -10,8 +10,12 @@ from app.models.approval_workflow import (
     ApprovalWorkflow,
     ApprovalWorkflowStep,
 )
+from app.models.approval_workflow_version_config import (
+    ApprovalWorkflowVersionConfig,
+)
 from app.models.user import User
 from app.schemas.approval import (
+    ApprovalTaskConfig,
     ApprovalWorkflowCreate,
     ApprovalWorkflowResponse,
     ApprovalWorkflowUpdate,
@@ -34,7 +38,7 @@ def _build_workflow_response(
     db: Session,
     workflow: ApprovalWorkflow,
 ) -> dict:
-    """Return workflow details with steps from its current version."""
+    """Return workflow details with current-version steps and task settings."""
 
     steps = db.scalars(
         select(ApprovalWorkflowStep)
@@ -44,6 +48,24 @@ def _build_workflow_response(
         )
         .order_by(ApprovalWorkflowStep.step_order)
     ).all()
+
+    config = db.scalar(
+        select(ApprovalWorkflowVersionConfig).where(
+            ApprovalWorkflowVersionConfig.workflow_id == workflow.id,
+            ApprovalWorkflowVersionConfig.version == workflow.current_version,
+        )
+    )
+
+    if config is None:
+        task_config = ApprovalTaskConfig()
+    else:
+        task_config = ApprovalTaskConfig(
+            auto_create_task=config.auto_create_task,
+            project_id=config.project_id,
+            assigned_to=config.assigned_to,
+            priority=config.priority,
+            due_days=config.due_days,
+        )
 
     return {
         "id": workflow.id,
@@ -56,6 +78,7 @@ def _build_workflow_response(
         "created_at": workflow.created_at,
         "updated_at": workflow.updated_at,
         "steps": steps,
+        "task_config": task_config,
     }
 
 
@@ -79,6 +102,12 @@ def create_approval_workflow_endpoint(
         )
 
         return _build_workflow_response(db, workflow)
+
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
 
     except PermissionError as exc:
         raise HTTPException(

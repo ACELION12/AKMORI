@@ -1,4 +1,5 @@
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +15,12 @@ from app.services.approval_service import (
     create_approval_request,
     decide_approval_request,
 )
-
+@pytest.fixture(autouse=True)
+def mock_approval_notifications(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.approval_service.create_notification",
+        lambda **kwargs: None,
+    )
 
 def sample_request_data():
     return ApprovalRequestCreate(
@@ -48,9 +54,11 @@ def sample_request():
         workflow_version=2,
         requester_id=7,
         title="Purchase Approval",
+        description="Purchase new equipment",
         status="pending",
         current_step=1,
         completed_at=None,
+        resulting_task_id=None,
     )
 
 
@@ -58,7 +66,10 @@ def test_create_approval_request_success():
     db = MagicMock()
 
     workflow = sample_workflow()
-    first_step = SimpleNamespace(step_order=1)
+    first_step = SimpleNamespace(
+    step_order=1,
+    approver_user_id=11,
+)
 
     db.scalar.side_effect = [workflow, first_step]
 
@@ -193,6 +204,7 @@ def test_approver_can_approve_and_advance_to_next_step():
     assert result.current_step == 2
     assert result.status == "pending"
     assert result.completed_at is None
+    assert result.resulting_task_id is None
 
     db.commit.assert_called_once()
     db.refresh.assert_called_once_with(request)
@@ -209,10 +221,16 @@ def test_final_approver_completes_request():
         step_order=2,
     )
 
-    db.scalar.side_effect = [request, current_step, None]
+    # Request, current step, no next step, no task configuration.
+    db.scalar.side_effect = [request, current_step, None, None]
 
-    with patch(
-        "app.services.approval_service.require_organization_membership"
+    with (
+        patch(
+            "app.services.approval_service.require_organization_membership"
+        ),
+        patch(
+            "app.services.approval_service.create_task"
+        ) as mock_create_task,
     ):
         result = decide_approval_request(
             db=db,
@@ -225,7 +243,10 @@ def test_final_approver_completes_request():
     assert result.status == "approved"
     assert result.current_step == 2
     assert result.completed_at is not None
+    assert result.resulting_task_id is None
 
+    mock_create_task.assert_not_called()
+    db.add.assert_called_once()
     db.commit.assert_called_once()
 
 
@@ -241,8 +262,13 @@ def test_approver_can_reject_request():
 
     db.scalar.side_effect = [request, current_step]
 
-    with patch(
-        "app.services.approval_service.require_organization_membership"
+    with (
+        patch(
+            "app.services.approval_service.require_organization_membership"
+        ),
+        patch(
+            "app.services.approval_service.create_task"
+        ) as mock_create_task,
     ):
         result = decide_approval_request(
             db=db,
@@ -257,7 +283,9 @@ def test_approver_can_reject_request():
     assert action.decision == "reject"
     assert result.status == "rejected"
     assert result.completed_at is not None
+    assert result.resulting_task_id is None
 
+    mock_create_task.assert_not_called()
     db.commit.assert_called_once()
 
 
@@ -343,4 +371,185 @@ def test_decision_rolls_back_on_database_error():
                 decision_data=sample_decision(),
             )
 
+    db.rollback.assert_called_once()
+
+
+def test_final_approval_creates_configured_task():
+    db = MagicMock()
+
+    request = sample_request()
+    request.current_step = 2
+
+    current_step = SimpleNamespace(
+        approver_user_id=12,
+        step_order=2,
+    )
+
+    task_config = SimpleNamespace(
+        auto_create_task=True,
+        project_id=30,
+        assigned_to=15,
+        priority="high",
+        due_days=5,
+    )
+
+    generated_task = SimpleNamespace(
+    id=88,
+    assigned_to=15,
+)
+    db.scalar.side_effect = [
+        request,
+        current_step,
+        None,
+        task_config,
+    ]
+
+    before_decision = datetime.now(timezone.utc)
+
+    with (
+        patch(
+            "app.services.approval_service.require_organization_membership"
+        ),
+        patch(
+            "app.services.approval_service.create_task",
+            return_value=generated_task,
+        ) as mock_create_task,
+    ):
+        result = decide_approval_request(
+            db=db,
+            organization_id=10,
+            request_id=20,
+            actor_user_id=12,
+            decision_data=sample_decision("approve"),
+        )
+
+    after_decision = datetime.now(timezone.utc)
+
+    assert result.status == "approved"
+    assert result.resulting_task_id == 88
+
+    mock_create_task.assert_called_once()
+
+    call_kwargs = mock_create_task.call_args.kwargs
+
+    assert call_kwargs["organization_id"] == 10
+    assert call_kwargs["project_id"] == 30
+    assert call_kwargs["actor_user_id"] == 12
+    assert call_kwargs["commit"] is False
+
+    task_data = call_kwargs["task_data"]
+
+    assert task_data.title == request.title
+    assert task_data.description == request.description
+    assert task_data.assigned_to == 15
+    assert task_data.priority == "high"
+
+    assert (
+        before_decision + timedelta(days=5)
+        <= task_data.due_at
+        <= after_decision + timedelta(days=5)
+    )
+
+    db.commit.assert_called_once()
+    db.refresh.assert_called_once_with(request)
+
+
+def test_final_approval_does_not_create_task_when_disabled():
+    db = MagicMock()
+
+    request = sample_request()
+    request.current_step = 2
+
+    current_step = SimpleNamespace(
+        approver_user_id=12,
+        step_order=2,
+    )
+
+    disabled_config = SimpleNamespace(
+        auto_create_task=False,
+        project_id=None,
+        assigned_to=None,
+        priority="medium",
+        due_days=None,
+    )
+
+    db.scalar.side_effect = [
+        request,
+        current_step,
+        None,
+        disabled_config,
+    ]
+
+    with (
+        patch(
+            "app.services.approval_service.require_organization_membership"
+        ),
+        patch(
+            "app.services.approval_service.create_task"
+        ) as mock_create_task,
+    ):
+        result = decide_approval_request(
+            db=db,
+            organization_id=10,
+            request_id=20,
+            actor_user_id=12,
+            decision_data=sample_decision("approve"),
+        )
+
+    assert result.status == "approved"
+    assert result.resulting_task_id is None
+
+    mock_create_task.assert_not_called()
+    db.commit.assert_called_once()
+
+
+def test_task_creation_failure_rolls_back_approval():
+    db = MagicMock()
+
+    request = sample_request()
+    request.current_step = 2
+
+    current_step = SimpleNamespace(
+        approver_user_id=12,
+        step_order=2,
+    )
+
+    task_config = SimpleNamespace(
+        auto_create_task=True,
+        project_id=30,
+        assigned_to=15,
+        priority="high",
+        due_days=5,
+    )
+
+    db.scalar.side_effect = [
+        request,
+        current_step,
+        None,
+        task_config,
+    ]
+
+    with (
+        patch(
+            "app.services.approval_service.require_organization_membership"
+        ),
+        patch(
+            "app.services.approval_service.create_task",
+            side_effect=RuntimeError("Task creation failed."),
+        ) as mock_create_task,
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match="Task creation failed",
+        ):
+            decide_approval_request(
+                db=db,
+                organization_id=10,
+                request_id=20,
+                actor_user_id=12,
+                decision_data=sample_decision("approve"),
+            )
+
+    mock_create_task.assert_called_once()
+    db.commit.assert_not_called()
     db.rollback.assert_called_once()
