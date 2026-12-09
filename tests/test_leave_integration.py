@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 from unittest.mock import patch
 
+from app.models import approval_request
 import pytest
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, select
@@ -210,17 +211,16 @@ def test_leave_request_creates_linked_approval_request(db):
 
         approval_request = db.get(
             ApprovalRequest,
-            leave_request.approval_request_id,
-        )
+            leave_request["approval_request_id"],
+)
 
-        assert leave_request.id is not None
+        assert leave_request["id"] is not None
         assert approval_request is not None
-
         assert (
             approval_request.id
-            == leave_request.approval_request_id
-        )
-
+            == leave_request["approval_request_id"]
+)
+        assert leave_request["approval_status"] == "pending"
         assert approval_request.organization_id == organization_id
         assert approval_request.workflow_id == workflow.id
         assert approval_request.workflow_version == 1
@@ -228,8 +228,8 @@ def test_leave_request_creates_linked_approval_request(db):
         assert approval_request.current_step == 1
 
         assert approval_request.title == "Leave request: annual"
-        assert leave_request.leave_type == "annual"
-        assert leave_request.reason == "Family vacation"
+        assert leave_request["leave_type"] == "annual"
+        assert leave_request["reason"] == "Family vacation"
 
     finally:
         cleanup_test_organization(
@@ -338,7 +338,7 @@ def test_user_cannot_access_another_organizations_leave_request(db):
                 db=db,
                 organization_id=organization_b_id,
                 actor_user_id=users_b[1].id,
-                leave_request_id=leave_request.id,
+                leave_request_id=leave_request["id"],
             )
 
     finally:

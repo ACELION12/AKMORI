@@ -27,8 +27,23 @@ def valid_leave_data():
 
 def test_create_leave_request_success():
     db = MagicMock()
-    approval_request = SimpleNamespace(id=50)
-    leave_request = MagicMock(spec=LeaveRequest)
+
+    leave_data = valid_leave_data()
+
+    approval_request = SimpleNamespace(
+        id=50,
+        status="pending",
+    )
+
+    leave_request = SimpleNamespace(
+        id=100,
+        approval_request_id=50,
+        leave_type=leave_data.leave_type,
+        start_date=leave_data.start_date,
+        end_date=leave_data.end_date,
+        reason=leave_data.reason,
+        created_at=None,
+    )
 
     with (
         patch(
@@ -47,10 +62,19 @@ def test_create_leave_request_success():
             db=db,
             organization_id=10,
             actor_user_id=7,
-            leave_data=valid_leave_data(),
+            leave_data=leave_data,
         )
 
-    assert result is leave_request
+    assert result == {
+        "id": 100,
+        "approval_request_id": 50,
+        "approval_status": "pending",
+        "leave_type": leave_data.leave_type,
+        "start_date": leave_data.start_date,
+        "end_date": leave_data.end_date,
+        "reason": leave_data.reason,
+        "created_at": None,
+    }
 
     create_approval.assert_called_once()
     assert create_approval.call_args.kwargs["commit"] is False
@@ -134,8 +158,21 @@ def test_create_leave_request_rolls_back_on_database_error():
 
 def test_get_leave_request_success():
     db = MagicMock()
-    expected_request = MagicMock(spec=LeaveRequest)
-    db.scalar.return_value = expected_request
+
+    expected_request = SimpleNamespace(
+        id=100,
+        approval_request_id=50,
+        leave_type="annual",
+        start_date=date.today() + timedelta(days=2),
+        end_date=date.today() + timedelta(days=4),
+        reason="Family vacation",
+        created_at=None,
+    )
+
+    db.execute.return_value.one_or_none.return_value = (
+        expected_request,
+        "pending",
+    )
 
     with patch(
         "app.services.leave_service.require_organization_membership"
@@ -144,21 +181,23 @@ def test_get_leave_request_success():
             db=db,
             organization_id=10,
             actor_user_id=7,
-            leave_request_id=20,
+            leave_request_id=100,
         )
 
-    assert result is expected_request
-    db.scalar.assert_called_once()
+    assert result["id"] == 100
+    assert result["approval_request_id"] == 50
+    assert result["approval_status"] == "pending"
+    assert result["leave_type"] == "annual"
+
+    db.execute.assert_called_once()
 
 
 def test_get_leave_request_not_found():
     db = MagicMock()
-    db.scalar.return_value = None
+    db.execute.return_value.one_or_none.return_value = None
 
     with (
-        patch(
-            "app.services.leave_service.require_organization_membership"
-        ),
+        patch("app.services.leave_service.require_organization_membership"),
         pytest.raises(LookupError, match="not found"),
     ):
         get_leave_request(
@@ -168,12 +207,24 @@ def test_get_leave_request_not_found():
             leave_request_id=999,
         )
 
+    db.execute.assert_called_once()
 
 def test_list_leave_requests_success():
     db = MagicMock()
-    expected_requests = [MagicMock(spec=LeaveRequest)]
 
-    db.scalars.return_value.all.return_value = expected_requests
+    expected_request = SimpleNamespace(
+        id=100,
+        approval_request_id=50,
+        leave_type="annual",
+        start_date=date.today() + timedelta(days=2),
+        end_date=date.today() + timedelta(days=4),
+        reason="Family vacation",
+        created_at=None,
+    )
+
+    db.execute.return_value.all.return_value = [
+        (expected_request, "pending")
+    ]
 
     with patch(
         "app.services.leave_service.require_organization_membership"
@@ -184,8 +235,12 @@ def test_list_leave_requests_success():
             actor_user_id=7,
         )
 
-    assert result == expected_requests
-    db.scalars.assert_called_once()
+    assert len(result) == 1
+    assert result[0]["id"] == 100
+    assert result[0]["approval_request_id"] == 50
+    assert result[0]["approval_status"] == "pending"
+
+    db.execute.assert_called_once()
 
 
 def test_list_leave_requests_rejects_invalid_pagination():

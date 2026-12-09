@@ -49,6 +49,7 @@ def make_leave_request():
     return SimpleNamespace(
         id=20,
         approval_request_id=50,
+        approval_status="pending",
         leave_type="annual",
         start_date=date.today() + timedelta(days=2),
         end_date=date.today() + timedelta(days=4),

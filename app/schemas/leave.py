@@ -33,6 +33,7 @@ class LeaveRequestCreate(BaseModel):
 class LeaveRequestResponse(BaseModel):
     id: int
     approval_request_id: int
+    approval_status: str
     leave_type: str
     start_date: date
     end_date: date

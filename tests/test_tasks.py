@@ -223,3 +223,14 @@ def test_archive_task_rejects_unauthorized_user(authenticated_user):
         )
 
     assert response.status_code == 403
+def test_update_task_rejects_null_title(authenticated_user):
+
+    with patch("app.api.tasks.update_task") as mock_update:
+
+        response = client.patch(
+            "/organizations/10/projects/5/tasks/20",
+            json={"title": None},
+        )
+
+    assert response.status_code == 422
+    mock_update.assert_not_called()

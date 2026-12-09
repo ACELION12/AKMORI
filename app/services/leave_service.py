@@ -2,7 +2,6 @@
 from datetime import date
 
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.leave_request import LeaveRequest
@@ -15,12 +14,30 @@ from app.services.organization_membership_service import (
 )
 
 
+def _leave_request_response(
+    leave_request: LeaveRequest,
+    approval_status: str,
+) -> dict:
+    """Build a leave response including its linked approval status."""
+
+    return {
+        "id": leave_request.id,
+        "approval_request_id": leave_request.approval_request_id,
+        "approval_status": approval_status,
+        "leave_type": leave_request.leave_type,
+        "start_date": leave_request.start_date,
+        "end_date": leave_request.end_date,
+        "reason": leave_request.reason,
+        "created_at": leave_request.created_at,
+    }
+
+
 def create_leave_request(
     db: Session,
     organization_id: int,
     actor_user_id: int,
     leave_data: LeaveRequestCreate,
-) -> LeaveRequest:
+) -> dict:
     """Create a leave request and its approval request atomically."""
 
     today = date.today()
@@ -64,7 +81,10 @@ def create_leave_request(
         db.commit()
         db.refresh(leave_request)
 
-        return leave_request
+        return _leave_request_response(
+            leave_request,
+            approval_request.status,
+        )
 
     except Exception:
         db.rollback()
@@ -76,8 +96,8 @@ def get_leave_request(
     organization_id: int,
     actor_user_id: int,
     leave_request_id: int,
-) -> LeaveRequest:
-    """Retrieve a leave request belonging to the user's organization."""
+) -> dict:
+    """Retrieve a leave request and its approval status."""
 
     require_organization_membership(
         db=db,
@@ -85,8 +105,8 @@ def get_leave_request(
         user_id=actor_user_id,
     )
 
-    result = db.scalar(
-        select(LeaveRequest)
+    result = db.execute(
+        select(LeaveRequest, ApprovalRequest.status)
         .join(
             ApprovalRequest,
             LeaveRequest.approval_request_id == ApprovalRequest.id,
@@ -95,12 +115,17 @@ def get_leave_request(
             LeaveRequest.id == leave_request_id,
             ApprovalRequest.organization_id == organization_id,
         )
-    )
+    ).one_or_none()
 
     if result is None:
         raise LookupError("Leave request not found.")
 
-    return result
+    leave_request, approval_status = result
+
+    return _leave_request_response(
+        leave_request,
+        approval_status,
+    )
 
 
 def list_leave_requests(
@@ -109,8 +134,8 @@ def list_leave_requests(
     actor_user_id: int,
     skip: int = 0,
     limit: int = 20,
-) -> list[LeaveRequest]:
-    """List leave requests belonging to the user's organization."""
+) -> list[dict]:
+    """List leave requests with their linked approval statuses."""
 
     if skip < 0 or limit < 1 or limit > 100:
         raise ValueError("Invalid pagination values.")
@@ -121,16 +146,19 @@ def list_leave_requests(
         user_id=actor_user_id,
     )
 
-    return list(
-        db.scalars(
-            select(LeaveRequest)
-            .join(
-                ApprovalRequest,
-                LeaveRequest.approval_request_id == ApprovalRequest.id,
-            )
-            .where(ApprovalRequest.organization_id == organization_id)
-            .order_by(LeaveRequest.created_at.desc())
-            .offset(skip)
-            .limit(limit)
-        ).all()
-    )
+    results = db.execute(
+        select(LeaveRequest, ApprovalRequest.status)
+        .join(
+            ApprovalRequest,
+            LeaveRequest.approval_request_id == ApprovalRequest.id,
+        )
+        .where(ApprovalRequest.organization_id == organization_id)
+        .order_by(LeaveRequest.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+    ).all()
+
+    return [
+        _leave_request_response(leave_request, approval_status)
+        for leave_request, approval_status in results
+    ]

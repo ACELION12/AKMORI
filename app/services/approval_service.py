@@ -752,9 +752,6 @@ def decide_approval_request(
         raise
 
     return approval_request
-
-
-
 def list_approval_requests(
     db: Session,
     organization_id: int,
@@ -762,36 +759,67 @@ def list_approval_requests(
     skip: int = 0,
     limit: int = 20,
 ) -> list[ApprovalRequest]:
-    """List approval requests belonging to an organization."""
+    """List requests visible to the requester, approver or owner."""
 
-    require_organization_membership(
+    # 1. Verify organization membership and retrieve the actor's role.
+    membership = require_organization_membership(
         db=db,
         organization_id=organization_id,
         user_id=actor_user_id,
     )
 
-    statement = (
-        select(ApprovalRequest)
-        .where(
-            ApprovalRequest.organization_id == organization_id,
+    # 2. Start with requests belonging to this organization.
+    statement = select(ApprovalRequest).where(
+        ApprovalRequest.organization_id == organization_id,
+    )
+
+    # 3. Owners can view every request in their organization.
+    if membership.role not in {"owner","admin"}:
+
+        # Check whether the actor is assigned to any step
+        # in the exact workflow version used by the request.
+        assigned_approver = (
+            select(ApprovalWorkflowStep.workflow_id)
+            .where(
+                ApprovalWorkflowStep.workflow_id
+                == ApprovalRequest.workflow_id,
+                ApprovalWorkflowStep.version
+                == ApprovalRequest.workflow_version,
+                ApprovalWorkflowStep.approver_user_id
+                == actor_user_id,
+            )
+            .exists()
         )
+
+        # Requesters can see their own requests.
+        # Approvers can see requests assigned to them.
+        statement = statement.where(
+            (
+                ApprovalRequest.requester_id == actor_user_id
+            )
+            | assigned_approver
+        )
+
+    # 4. Apply ordering and pagination.
+    statement = (
+        statement
         .order_by(ApprovalRequest.submitted_at.desc())
         .offset(skip)
         .limit(limit)
     )
 
+    # 5. Return the matching requests.
     return list(db.scalars(statement).all())
-
 def get_decision_passport(
     db: Session,
     organization_id: int,
     request_id: int,
     actor_user_id: int,
 ) -> DecisionPassportResponse:
-    """Build a read-only Decision Passport for an approval request."""
+    """Build a read-only Decision Passport for an authorized member."""
 
-    # 1. Verify organization membership.
-    require_organization_membership(
+    # 1. Verify organization membership and retrieve the actor's role.
+    membership = require_organization_membership(
         db=db,
         organization_id=organization_id,
         user_id=actor_user_id,
@@ -827,7 +855,25 @@ def get_decision_passport(
         .order_by(ApprovalWorkflowStep.step_order)
     ).all()
 
-    # 5. Retrieve the decision history.
+    # 5. Enforce Decision Passport visibility.
+    # Owners can view all requests.
+    # Requesters and assigned approvers can view relevant requests.
+    if membership.role != "owner":
+        is_requester = (
+            approval_request.requester_id == actor_user_id
+        )
+
+        is_assigned_approver = any(
+            step.approver_user_id == actor_user_id
+            for step in workflow_steps
+        )
+
+        if not is_requester and not is_assigned_approver:
+            raise PermissionError(
+                "You are not authorized to view this decision passport."
+            )
+
+    # 6. Retrieve the decision history.
     actions = db.scalars(
         select(ApprovalAction)
         .where(
@@ -836,7 +882,7 @@ def get_decision_passport(
         .order_by(ApprovalAction.step_order)
     ).all()
 
-    # 6. Retrieve the task configuration for the original version.
+    # 7. Retrieve the task configuration for the original version.
     version_config = _get_version_config(
         db=db,
         workflow_id=approval_request.workflow_id,
@@ -845,7 +891,7 @@ def get_decision_passport(
 
     task_config = _config_to_schema(version_config)
 
-    # 7. Retrieve the requester and all relevant approver identities.
+    # 8. Retrieve the requester and all relevant approver identities.
     relevant_user_ids = {
         approval_request.requester_id,
         *[step.approver_user_id for step in workflow_steps],
@@ -892,7 +938,7 @@ def get_decision_passport(
             "The approval request's requester could not be found."
         )
 
-    # 8. Build the configured approval route.
+    # 9. Build the configured approval route.
     passport_steps = []
 
     for step in workflow_steps:
@@ -913,7 +959,7 @@ def get_decision_passport(
             )
         )
 
-    # 9. Build the actual decision history.
+    # 10. Build the actual decision history.
     passport_decisions = []
 
     for action in actions:
@@ -938,7 +984,7 @@ def get_decision_passport(
             )
         )
 
-    # 10. Build the resulting task details, if one exists.
+    # 11. Build the resulting task details, if one exists.
     passport_task = None
 
     if generated_task is not None:
@@ -963,7 +1009,7 @@ def get_decision_passport(
             created_at=generated_task.created_at,
         )
 
-    # 11. Return the assembled Decision Passport.
+    # 12. Return the assembled Decision Passport.
     return DecisionPassportResponse(
         request_id=approval_request.id,
         organization_id=approval_request.organization_id,
